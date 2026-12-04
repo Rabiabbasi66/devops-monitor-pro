@@ -1,343 +1,234 @@
+"""Core Overview Dashboard with 3D Hero, Plotly 3D Topology, and live auto-refresh."""
+
 import pandas as pd
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import streamlit as st
-from datetime import datetime, timedelta
 
 from api.client import APIClient
+from components.charts_3d import build_topology_3d
+from components.hero_3d import render_3d_network_hero
+from components.kpi_cards import render_kpi_grid
+from components.styles import status_pill_html
+from config import ACCENT_COLOR, API_URL, AUTO_REFRESH_SECONDS
+from services.data_service import (
+    fetch_alerts,
+    fetch_backend_health,
+    fetch_dashboard_summary,
+    fetch_servers,
+    invalidate_data_cache,
+)
 
 
-def render(api: APIClient):
-    st.title("📊 DevOps Monitor Pro Dashboard")
-    
-    # Auto-refresh option
-    auto_refresh = st.checkbox("🔄 Auto-refresh (30s)", value=False)
-    if auto_refresh:
-        st_autorefresh(interval=30000, key="dashboard_refresh")
-    
-    # Load dashboard summary
-    with st.spinner("Loading dashboard data..."):
-        response = api.get("/dashboard/summary")
-    
-    if response.status_code != 200:
-        st.error("Unable to load dashboard data. Please check your connection.")
-        st.info("🔍 Troubleshooting:")
-        st.info("- Ensure the backend is running")
-        st.info("- Check your authentication status")
-        st.info("- Verify API URL configuration")
-        return
+def _render_resource_chart(servers: list[dict]) -> go.Figure:
+    """Build a crisp grouped bar chart comparing CPU, Memory, and Disk across nodes."""
+    names = [s.get("name", "node") for s in servers]
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name="CPU %",
+            x=names,
+            y=[float(s.get("cpu_usage") or 0) for s in servers],
+            marker_color=ACCENT_COLOR,
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name="Memory %",
+            x=names,
+            y=[float(s.get("memory_usage") or 0) for s in servers],
+            marker_color="#10B981",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name="Disk %",
+            x=names,
+            y=[float(s.get("disk_usage") or 0) for s in servers],
+            marker_color="#F59E0B",
+        )
+    )
+    fig.update_layout(
+        barmode="group",
+        height=400,
+        margin=dict(l=12, r=12, t=24, b=16),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#E2E8F0", size=11),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        yaxis=dict(range=[0, 105], gridcolor="rgba(148,163,184,0.12)", title="Usage (%)"),
+        xaxis=dict(showgrid=False),
+    )
+    return fig
 
-    stats = response.json()
-    
-    # Empty state
-    if stats["total_servers"] == 0:
-        st.info("🚀 No servers yet. Add a server to start monitoring.")
-        st.info("1. Go to the Servers page")
-        st.info("2. Click 'Add Server'")
-        st.info("3. Install the monitoring agent")
-        return
 
-    # =========================================================
-    # TOP SUMMARY METRICS
-    # =========================================================
-    
-    st.markdown("### 📈 Overview")
-    
-    c1, c2, c3, c4, c5, c6 = st.columns(6)
-    
-    with c1:
-        st.metric(
-            "Total Servers", 
-            stats["total_servers"],
-            delta=None,
-            help="Total number of registered servers"
-        )
-    
-    with c2:
-        st.metric(
-            "🟢 Online", 
-            stats["online_servers"],
-            delta=None,
-            help="Servers currently online and responding"
-        )
-    
-    with c3:
-        st.metric(
-            "🟡 Warning", 
-            stats.get("warning_servers", 0),
-            delta=None,
-            help="Servers with warning level health status"
-        )
-    
-    with c4:
-        st.metric(
-            "🔴 Critical", 
-            stats["critical_servers"],
-            delta=None,
-            help="Servers with critical level health status"
-        )
-    
-    with c5:
-        st.metric(
-            "⚫ Offline", 
-            stats["offline_servers"],
-            delta=None,
-            help="Servers currently offline"
-        )
-    
-    with c6:
-        st.metric(
-            "🔔 Active Alerts", 
-            stats["pending_alerts"],
-            delta=None,
-            help="Number of unresolved alerts"
-        )
+def _render_live_telemetry(api: APIClient) -> None:
+    """Render live KPIs, 3D topology, fleet table, and active alerts."""
+    token = st.session_state.get("token") or ""
+    token_key = api.token_fingerprint()
+    nonce = st.session_state.get("cache_nonce", 0)
 
-    # Additional metrics row
-    c7, c8, c9 = st.columns(3)
-    
-    with c7:
-        uptime_pct = stats.get('uptime_percentage', 0)
-        st.metric(
-            "⏱️ Uptime %", 
-            f"{uptime_pct:.1f}%",
-            delta=None,
-            help="Overall server uptime percentage"
-        )
-    
-    with c8:
-        st.metric(
-            "💾 Avg Memory", 
-            f"{stats.get('avg_memory', 0):.1f}%",
-            delta=None,
-            help="Average memory usage across all servers"
-        )
-    
-    with c9:
-        st.metric(
-            "🖥️ Avg CPU", 
-            f"{stats.get('avg_cpu', 0):.1f}%",
-            delta=None,
-            help="Average CPU usage across all servers"
-        )
+    health = fetch_backend_health(API_URL)
+    stats, status_code, err = fetch_dashboard_summary(API_URL, token, token_key, nonce)
+    servers_list, srv_code, _ = fetch_servers(API_URL, token, token_key, nonce)
+    pending_alerts, _, _ = fetch_alerts(API_URL, token, token_key, nonce, pending_only=True)
 
-    st.divider()
-
-    # =========================================================
-    # SERVER OVERVIEW TABLE
-    # =========================================================
-    
-    st.markdown("### 🖥️ Server Overview")
-    
-    servers_resp = api.get("/servers")
-    servers = servers_resp.json() if servers_resp.status_code == 200 else []
-    
-    if not servers:
-        st.warning("No servers data available")
-        return
-    
-    # Create DataFrame for better display
-    server_data = []
-    for server in servers:
-        server_data.append({
-            "Name": server.get("name", "Unknown"),
-            "Status": server.get("status", "unknown"),
-            "Health": server.get("health_status", "unknown"),
-            "CPU": f"{server.get('cpu_usage', 0):.1f}%",
-            "Memory": f"{server.get('memory_usage', 0):.1f}%",
-            "Disk": f"{server.get('disk_usage', 0):.1f}%",
-            "Uptime": f"{server.get('uptime', 0) / 3600:.1f}h" if server.get('uptime') else "N/A",
-            "Last Seen": server.get('last_seen', 'N/A')[:19] if server.get('last_seen') else 'N/A',
-        })
-    
-    df = pd.DataFrame(server_data)
-    
-    # Health status styling (pandas 2.x: use .map, not deprecated .applymap)
-    def highlight_health(val):
-        if val == "healthy":
-            return 'background-color: rgba(0, 255, 0, 0.2)'
-        elif val == "warning":
-            return 'background-color: rgba(255, 165, 0, 0.2)'
-        elif val == "critical":
-            return 'background-color: rgba(255, 0, 0, 0.2)'
-        elif val == "offline":
-            return 'background-color: rgba(128, 128, 128, 0.2)'
-        return ''
-
-    styled_df = df.style.map(highlight_health, subset=['Health'])
-    st.dataframe(styled_df, use_container_width=True, height=300)
-    
-    st.divider()
-
-    # =========================================================
-    # RESOURCE USAGE CHARTS
-    # =========================================================
-    
-    st.markdown("### 📊 Resource Usage")
-    
-    if servers:
-        fig = make_subplots(
-            rows=2, cols=2,
-            subplot_titles=("CPU Usage", "Memory Usage", "Disk Usage", "Network Activity"),
-            specs=[[{"type": "bar"}, {"type": "bar"}],
-                   [{"type": "bar"}, {"type": "scatter"}]]
+    # Top status bar
+    head_left, head_right = st.columns([3, 1])
+    with head_left:
+        pill_tone = "green" if health.get("reachable") else "red"
+        pill_text = (
+            f"API Connected ({health.get('latency_ms', '-')}ms)"
+            if health.get("reachable")
+            else "API Unreachable"
         )
-        
-        names = [s["name"] for s in servers]
-        
-        # CPU
-        fig.add_trace(
-            go.Bar(
-                x=names,
-                y=[s.get("cpu_usage", 0) for s in servers],
-                name="CPU",
-                marker_color="#3b82f6",
-                text=[f"{s.get('cpu_usage', 0):.1f}%" for s in servers],
-                textposition='auto'
-            ),
-            row=1, col=1
-        )
-        
-        # Memory
-        fig.add_trace(
-            go.Bar(
-                x=names,
-                y=[s.get("memory_usage", 0) for s in servers],
-                name="Memory",
-                marker_color="#10b981",
-                text=[f"{s.get('memory_usage', 0):.1f}%" for s in servers],
-                textposition='auto'
-            ),
-            row=1, col=2
-        )
-        
-        # Disk
-        fig.add_trace(
-            go.Bar(
-                x=names,
-                y=[s.get("disk_usage", 0) for s in servers],
-                name="Disk",
-                marker_color="#f59e0b",
-                text=[f"{s.get('disk_usage', 0):.1f}%" for s in servers],
-                textposition='auto'
-            ),
-            row=2, col=1
-        )
-        
-        # Network received (bytes since boot — cumulative counter, shown as-is)
-        net_rx = [s.get("network_received", None) for s in servers]
-        # Only show if at least one server has non-zero network data
-        if any(v and v > 0 for v in net_rx):
-            fig.add_trace(
-                go.Bar(
-                    x=names,
-                    y=[v or 0 for v in net_rx],
-                    name="Net RX (bytes)",
-                    marker_color="#8b5cf6",
-                    text=[f"{(v or 0)/1e6:.0f}MB" for v in net_rx],
-                    textposition='auto'
-                ),
-                row=2, col=2
-            )
-        else:
-            # Placeholder when network data not yet available
-            fig.add_trace(
-                go.Scatter(
-                    x=names,
-                    y=[0] * len(servers),
-                    name="Network (pending)",
-                    mode='markers',
-                    marker_color="#8b5cf6"
-                ),
-                row=2, col=2
-            )
-        
-        fig.update_layout(
-            height=600,
-            showlegend=False,
-            plot_bgcolor='rgba(0,0,0,0)',
-            paper_bgcolor='rgba(0,0,0,0)',
-            font=dict(color='white')
-        )
-        
-        fig.update_xaxes(showgrid=False, color='white')
-        fig.update_yaxes(showgrid=True, gridcolor='rgba(255,255,255,0.1)', color='white')
-        
-        st.plotly_chart(fig, use_container_width=True)
+        st.markdown(status_pill_html(pill_text, pill_tone), unsafe_allow_html=True)
+    with head_right:
+        if st.session_state.get("auto_refresh"):
+            st.caption(f"Auto-refreshing every {AUTO_REFRESH_SECONDS}s")
 
-    st.divider()
+    render_3d_network_hero(
+        title="Infrastructure Command Center",
+        subtitle=f"Monitoring {len(servers_list)} registered node(s) · {len(pending_alerts)} active alert(s)",
+        servers=servers_list,
+        height=200,
+    )
 
-    # =========================================================
-    # ACTIVE ALERTS
-    # =========================================================
-    
-    st.markdown("### 🔔 Active Alerts")
-    
-    alerts_resp = api.get("/alerts/pending")
-    if alerts_resp.status_code == 200:
-        alerts_data = alerts_resp.json()
-        alerts = alerts_data.get("items", []) if isinstance(alerts_data, dict) else alerts_data
-        
-        if not alerts:
-            st.success("✅ No active alerts - All systems operational!")
-        else:
-            for alert in alerts:
-                sev = alert.get("severity", "unknown")
-                server_name = alert.get("server_name", "Unknown Server")
-                message = alert.get("message", "No message")
-                alert_id = alert.get("id")
-                
-                # Severity styling
-                severity_icons = {
-                    "critical": "🔴",
-                    "high": "🟠",
-                    "medium": "🟡",
-                    "low": "🟢",
-                    "unknown": "⚪"
-                }
-                icon = severity_icons.get(str(sev).lower(), "⚪")
-                
-                severity_colors = {
-                    "critical": "#ff0000",
-                    "high": "#ff6600",
-                    "medium": "#ffcc00",
-                    "low": "#00ff00",
-                    "unknown": "#888888"
-                }
-                color = severity_colors.get(str(sev).lower(), "#888888")
-                
-                with st.expander(f"{icon} {server_name} - {message}", expanded=False):
-                    st.markdown(f"""
-                    <div style="padding: 10px; background: rgba({int(color[1:3], 16)}, {int(color[3:5], 16)}, {int(color[5:7], 16)}, 0.1); border-radius: 5px; border-left: 3px solid {color};">
-                        <strong>Severity:</strong> {sev.upper()}<br>
-                        <strong>Server:</strong> {server_name}<br>
-                        <strong>Message:</strong> {message}<br>
-                        <strong>Time:</strong> {alert.get('created_at', 'Unknown')}
-                    </div>
-                    """, unsafe_allow_html=True)
-                    
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        if st.button("✅ Resolve", key=f"dash_resolve_{alert_id}"):
-                            resolve_resp = api.put(f"/alerts/{alert_id}/resolve")
-                            if resolve_resp.status_code == 200:
-                                st.success("Alert resolved successfully!")
-                                st.rerun()
-                            else:
-                                st.error("Failed to resolve alert")
-                    
-                    with col2:
-                        if st.button("📊 View Server", key=f"dash_server_{alert_id}"):
-                            st.session_state.selected_server = alert.get("server_id")
-                            st.session_state.page = "Server Detail"
-                            st.rerun()
-
-def st_autorefresh(interval, key):
-    """Simple auto-refresh for Streamlit."""
-    import time
-    if 'last_refresh' not in st.session_state:
-        st.session_state.last_refresh = time.time()
-    
-    if time.time() - st.session_state.last_refresh > interval / 1000:
-        st.session_state.last_refresh = time.time()
+    if status_code == 401 or srv_code == 401:
+        st.warning("Your session has expired. Please sign in again.")
+        api.clear_session()
         st.rerun()
+        return
+
+    if stats is None:
+        st.error(f"Unable to load dashboard telemetry (status {status_code or 'network error'}).")
+        if err:
+            st.caption(err)
+        return
+
+    if stats.get("total_servers", 0) == 0:
+        render_kpi_grid(
+            [
+                {"label": "Total Nodes", "value": "0", "subtext": "Awaiting enrollment", "tone": "slate"},
+                {"label": "Fleet Uptime", "value": "—", "subtext": "No nodes reporting", "tone": "slate"},
+                {"label": "Active Alerts", "value": "0", "subtext": "All clear", "tone": "green"},
+            ]
+        )
+        st.info("No servers registered yet. Open **Servers & Metrics** to add a server and enroll an agent.")
+        if st.button("Go to Servers & Metrics", type="primary"):
+            st.session_state["pending_page"] = "Servers & Metrics"
+            st.rerun()
+        return
+
+    critical_count = stats.get("critical_servers", 0)
+    warning_count = stats.get("warning_servers", 0)
+    online_count = stats.get("online_servers", 0)
+    total_count = stats.get("total_servers", 0)
+    uptime_pct = float(stats.get("uptime_percentage", 0))
+    pending_count = stats.get("pending_alerts", len(pending_alerts))
+
+    fleet_tone = "red" if critical_count > 0 else ("amber" if warning_count > 0 else "green")
+    alert_tone = "red" if pending_count > 0 else "green"
+
+    render_kpi_grid(
+        [
+            {
+                "label": "Online Nodes",
+                "value": f"{online_count}/{total_count}",
+                "subtext": f"{stats.get('offline_servers', 0)} offline",
+                "tone": fleet_tone,
+            },
+            {
+                "label": "Fleet Uptime",
+                "value": f"{uptime_pct:.1f}%",
+                "subtext": f"{critical_count} critical · {warning_count} warning",
+                "tone": fleet_tone,
+            },
+            {
+                "label": "Avg CPU Load",
+                "value": f"{float(stats.get('avg_cpu', 0)):.1f}%",
+                "subtext": "Fleet mean utilization",
+                "tone": "amber" if float(stats.get("avg_cpu", 0)) >= 80 else "green",
+            },
+            {
+                "label": "Avg Memory",
+                "value": f"{float(stats.get('avg_memory', 0)):.1f}%",
+                "subtext": f"Avg Disk: {float(stats.get('avg_disk', 0)):.1f}%",
+                "tone": "amber" if float(stats.get("avg_memory", 0)) >= 85 else "green",
+            },
+            {
+                "label": "Active Alerts",
+                "value": str(pending_count),
+                "subtext": "Unresolved threshold events",
+                "tone": alert_tone,
+            },
+        ]
+    )
+
+    col_3d, col_bar = st.columns([1.05, 1])
+    with col_3d:
+        st.markdown("#### 3D Infrastructure Topology")
+        st.plotly_chart(build_topology_3d(servers_list), use_container_width=True)
+    with col_bar:
+        st.markdown("#### Fleet Resource Utilization")
+        st.plotly_chart(_render_resource_chart(servers_list), use_container_width=True)
+
+    st.markdown("#### Service & Node Health Matrix")
+    rows = []
+    for s in servers_list:
+        uptime_hrs = float(s.get("uptime") or 0) / 3600.0
+        rows.append(
+            {
+                "Node": s.get("name", "Unknown"),
+                "Type": s.get("server_type", "—"),
+                "Health": str(s.get("health_status", "unknown")).upper(),
+                "CPU %": round(float(s.get("cpu_usage") or 0), 1),
+                "Memory %": round(float(s.get("memory_usage") or 0), 1),
+                "Disk %": round(float(s.get("disk_usage") or 0), 1),
+                "Uptime (h)": round(uptime_hrs, 1),
+                "Last Seen": (s.get("last_seen") or "Never")[:19].replace("T", " "),
+            }
+        )
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    st.markdown("#### Active Alerts")
+    if not pending_alerts:
+        st.success("All monitored systems are operating within thresholds.")
+    else:
+        for alert in pending_alerts[:6]:
+            alert_id = alert.get("id")
+            sev = str(alert.get("severity", "unknown")).lower()
+            tone = "red" if sev == "critical" else ("amber" if sev in ("high", "medium") else "green")
+            server_name = alert.get("server_name", "Unknown")
+            message = alert.get("message", "")
+
+            with st.container(border=True):
+                c_info, c_act1, c_act2 = st.columns([3.5, 1, 1])
+                with c_info:
+                    st.markdown(
+                        f"{status_pill_html(sev.upper(), tone)} &nbsp; **{server_name}** — {message}",
+                        unsafe_allow_html=True,
+                    )
+                with c_act1:
+                    if st.button("Resolve", key=f"dash_res_{alert_id}", use_container_width=True):
+                        resp = api.put(f"/alerts/{alert_id}/resolve")
+                        if resp.status_code == 200:
+                            invalidate_data_cache()
+                            st.rerun()
+                        else:
+                            st.error("Failed to resolve alert")
+                with c_act2:
+                    if st.button("Inspect", key=f"dash_srv_{alert_id}", use_container_width=True):
+                        st.session_state["selected_server"] = alert.get("server_id")
+                        st.session_state["pending_page"] = "Servers & Metrics"
+                        st.rerun()
+
+
+def render(api: APIClient) -> None:
+    """Render the Dashboard page with optional Streamlit fragment auto-refresh."""
+    interval = AUTO_REFRESH_SECONDS if st.session_state.get("auto_refresh") else None
+
+    @st.fragment(run_every=interval)
+    def _fragment_body() -> None:
+        _render_live_telemetry(api)
+
+    _fragment_body()

@@ -1,0 +1,2 @@
+# Root requirements for Streamlit Community Cloud deployments
+-r frontend/requirements.txt

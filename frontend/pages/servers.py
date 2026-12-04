@@ -1,721 +1,415 @@
-import streamlit as st
-import os
-import time
-from api.client import APIClient
+"""Unified Servers & Metrics Deep-Dive page (replaces separate Servers + Server Detail pages)."""
 
-# Where clients download the packaged Windows agent (built with
-# agent/build_windows.ps1 and published via GitHub Releases).
-# Override with the AGENT_DOWNLOAD_URL environment variable if the release
-# location changes. Never points at developer source code.
-DEFAULT_AGENT_DOWNLOAD_URL = (
-    "https://github.com/Rabiabbasi66/devops-monitor-pro/releases/latest"
+import os
+from datetime import datetime
+from typing import Any, Dict, List
+
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import streamlit as st
+
+from api.client import APIClient
+from components.charts_3d import build_resource_surface_3d
+from components.kpi_cards import render_kpi_grid
+from components.styles import status_pill_html
+from config import ACCENT_COLOR, API_URL, DEFAULT_AGENT_DOWNLOAD_URL
+from services.data_service import (
+    fetch_server_metrics,
+    fetch_servers,
+    invalidate_data_cache,
 )
 
 
-def show_install_agent_wizard(api: APIClient, server_id: str, server_name: str):
-    """Show the client-facing Install Agent wizard for a server."""
-    st.markdown("### 📥 Install Monitoring Agent")
+def _health_tone(health: str) -> str:
+    h = (health or "").lower()
+    if h == "healthy":
+        return "green"
+    if h == "warning":
+        return "amber"
+    if h == "critical":
+        return "red"
+    return "slate"
 
-    # Step 1: OS Selection
-    st.markdown("#### Step 1: Choose Operating System")
+
+def _render_install_agent_wizard(api: APIClient, server_id: str) -> None:
+    """Client-facing agent enrollment wizard (one-time expiring code)."""
+    st.markdown("##### Install Monitoring Agent")
     os_choice = st.selectbox(
-        "Select the operating system of the computer you want to monitor:",
+        "Target Operating System",
         ["Windows", "Linux", "macOS"],
         key=f"os_{server_id}",
     )
 
-    # Step 2: Generate enrollment token (unchanged backend endpoint)
-    st.markdown("#### Step 2: Generate Enrollment")
-    if st.button("Generate Enrollment Code", key=f"generate_{server_id}"):
-        with st.spinner("Generating enrollment code..."):
-            response = api.post(f"/agents/{server_id}/enrollment")
-            if response.status_code == 200:
-                enrollment_data = response.json()
-                st.session_state[f"enrollment_{server_id}"] = enrollment_data
-                st.rerun()
-            else:
-                st.error(f"Failed to generate enrollment code: {response.text}")
+    if st.button("Generate Enrollment Code", key=f"gen_{server_id}", type="primary"):
+        resp = api.post(f"/agents/{server_id}/enrollment")
+        if resp.status_code == 200:
+            st.session_state[f"enrollment_{server_id}"] = resp.json()
+            st.rerun()
+        else:
+            st.error("Failed to generate enrollment code.")
 
-    # Step 3: Download agent + client instructions
-    if f"enrollment_{server_id}" in st.session_state:
-        enrollment_data = st.session_state[f"enrollment_{server_id}"]
-        enrollment_token = enrollment_data["enrollment_token"]
-        expires_at = enrollment_data.get("expires_at", "Unknown")
-
-        st.markdown("#### Step 3: Download Agent")
-        st.warning(f"⏳ This enrollment code expires at **{expires_at}** and can be used once.")
+    enrollment_data = st.session_state.get(f"enrollment_{server_id}")
+    if enrollment_data:
+        token = enrollment_data["enrollment_token"]
+        expires_at = enrollment_data.get("expires_at", "20 minutes")
+        st.warning(f"One-time code expires at **{expires_at}**.")
+        st.code(token, language="text")
 
         if os_choice == "Windows":
             download_url = os.getenv("AGENT_DOWNLOAD_URL", DEFAULT_AGENT_DOWNLOAD_URL)
-            st.info(
-                "**Follow these 4 steps:**\n\n"
-                "1. **Download the Windows Agent** below.\n"
-                "2. **Run the agent** on the computer/server you want to monitor "
-                "(double-click `DevOpsMonitorAgent.exe`).\n"
-                "3. **Enter the one-time enrollment code** in the agent window.\n"
-                "4. **Click Connect** — the agent registers itself and starts "
-                "monitoring automatically."
-            )
-
-            # One-time code display with copy-friendly code block
-            st.markdown("**Your one-time enrollment code:**")
-            st.code(enrollment_token, language="text")
-
-            st.link_button(
-                "⬇️ Download Windows Agent",
-                download_url,
-                use_container_width=True,
-            )
-            st.caption(
-                "The Windows installer includes everything it needs — no Python "
-                "or technical setup required. It installs the agent, connects it "
-                "with your enrollment code and can start monitoring automatically "
-                "after every restart."
-            )
+            st.link_button("Download Windows Agent", download_url, use_container_width=True)
+            st.code(f'DevOpsMonitorAgent.exe --enroll "{token}"', language="powershell")
         else:
-            # Linux/macOS: no packaged GUI agent yet; keep it short and honest.
-            st.info(
-                "A packaged desktop agent for **" + os_choice + "** is coming soon.\n\n"
-                "In the meantime, use the advanced command-line option below to "
-                "monitor a Linux/macOS machine."
-            )
+            st.code(f'python3 agent.py --enroll "{token}"', language="bash")
 
-        # ------------------------------------------------------------
-        # Advanced / developer option (command-line installation)
-        # NOTE: rendered as a bordered container, NOT an st.expander —
-        # this section already sits inside the "Install Agent Wizard"
-        # expander and Streamlit does not allow nested expanders.
-        # ------------------------------------------------------------
-        with st.container(border=True):
-            st.markdown("##### ⚙️ Advanced: command-line installation (developers)")
-            if os_choice == "Windows":
-                st.markdown(
-                    "Run the packaged agent from a terminal (same enrollment code):"
-                )
-                st.code(f'DevOpsMonitorAgent.exe --enroll "{enrollment_token}"', language="powershell")
-            else:
-                st.markdown(
-                    "On the target machine (Python 3.10+ required), from the agent "
-                    "source directory:"
-                )
-                lang = "bash"
-                st.code(f'python3 agent.py --enroll "{enrollment_token}"', language=lang)
-            st.caption(
-                "The agent exchanges this code at `POST /api/agents/enroll`, stores "
-                "its credentials locally and starts sending metrics immediately."
-            )
-
-        # Step 4: Waiting for agent connection
-        st.markdown("#### Step 4: Wait for Connection")
-        st.info(
-            "After you click **Connect** in the agent, this server switches to "
-            "**Online** and live metrics appear on the dashboard automatically."
-        )
-
-        # Manual refresh to check for agent connection
         col_a, col_b = st.columns(2)
         with col_a:
-            if st.button("🔄 Check Agent Status", key=f"check_{server_id}"):
-                response = api.get(f"/servers/{server_id}")
-                if response.status_code == 200:
-                    server_data = response.json()
-                    if server_data.get("last_seen"):
-                        st.success("✅ Agent Connected! The server is now being monitored.")
-                        st.balloons()
-                        del st.session_state[f"enrollment_{server_id}"]
-                        st.rerun()
-                    else:
-                        st.warning(
-                            "⏳ Agent not yet connected. Complete steps 1–4 above on "
-                            "the target machine."
-                        )
+            if st.button("Check Connection", key=f"chk_{server_id}", use_container_width=True):
+                invalidate_data_cache()
+                resp = api.get(f"/servers/{server_id}")
+                if resp.status_code == 200 and resp.json().get("last_seen"):
+                    st.success("Agent connected and reporting metrics.")
+                    st.session_state.pop(f"enrollment_{server_id}", None)
+                    st.rerun()
                 else:
-                    st.error("Failed to check server status")
+                    st.info("Agent has not checked in yet.")
         with col_b:
-            if st.button("🚫 Discard Code", key=f"discard_{server_id}"):
-                del st.session_state[f"enrollment_{server_id}"]
+            if st.button("Discard Code", key=f"disc_{server_id}", use_container_width=True):
+                st.session_state.pop(f"enrollment_{server_id}", None)
                 st.rerun()
 
 
-def render(api: APIClient):
-    st.title("🖥️ Servers")
+def _render_metrics_history_charts(df: pd.DataFrame) -> go.Figure:
+    """Render CPU, Memory, Disk, and Network time-series charts."""
+    fig = make_subplots(
+        rows=2,
+        cols=2,
+        subplot_titles=("CPU Usage (%)", "Memory Usage (%)", "Disk Usage (%)", "Network I/O"),
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=df["timestamp"],
+            y=df["cpu_usage"],
+            name="CPU",
+            mode="lines",
+            line=dict(color=ACCENT_COLOR, width=2),
+            fill="tozeroy",
+            fillcolor="rgba(56, 189, 248, 0.12)",
+        ),
+        row=1,
+        col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=df["timestamp"],
+            y=df["memory_usage"],
+            name="Memory",
+            mode="lines",
+            line=dict(color="#10B981", width=2),
+            fill="tozeroy",
+            fillcolor="rgba(16, 185, 129, 0.12)",
+        ),
+        row=1,
+        col=2,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=df["timestamp"],
+            y=df["disk_usage"],
+            name="Disk",
+            mode="lines",
+            line=dict(color="#F59E0B", width=2),
+            fill="tozeroy",
+            fillcolor="rgba(245, 158, 11, 0.12)",
+        ),
+        row=2,
+        col=1,
+    )
+    if "network_received" in df.columns and "network_sent" in df.columns:
+        fig.add_trace(
+            go.Scatter(
+                x=df["timestamp"],
+                y=df["network_received"],
+                name="Net RX",
+                mode="lines",
+                line=dict(color="#818CF8", width=2),
+            ),
+            row=2,
+            col=2,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=df["timestamp"],
+                y=df["network_sent"],
+                name="Net TX",
+                mode="lines",
+                line=dict(color="#EC4899", width=2),
+            ),
+            row=2,
+            col=2,
+        )
 
-    # =========================================================
-    # ADD SERVER
-    # =========================================================
+    fig.update_layout(
+        height=540,
+        margin=dict(l=12, r=12, t=36, b=16),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#E2E8F0", size=11),
+        hovermode="x unified",
+        showlegend=True,
+    )
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(148,163,184,0.1)")
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.1)")
+    return fig
+
+
+def _render_server_deep_dive(api: APIClient, server: Dict[str, Any]) -> None:
+    """Render detailed metrics, 3D surface, top processes, and thresholds for a server."""
+    server_id = str(server.get("id"))
+    health = str(server.get("health_status", "unknown"))
+    uptime = float(server.get("uptime") or 0)
+    uptime_str = (
+        f"{uptime / 86400:.1f}d"
+        if uptime > 86400
+        else (f"{uptime / 3600:.1f}h" if uptime > 3600 else f"{uptime:.0f}s")
+    )
+
+    st.markdown(
+        f"### {server.get('name', 'Node')} &nbsp; {status_pill_html(health.upper(), _health_tone(health))}",
+        unsafe_allow_html=True,
+    )
+
+    render_kpi_grid(
+        [
+            {
+                "label": "CPU Usage",
+                "value": f"{float(server.get('cpu_usage') or 0):.1f}%",
+                "subtext": f"IP: {server.get('ip_address', 'N/A')}",
+                "tone": _health_tone(health),
+            },
+            {
+                "label": "Memory Usage",
+                "value": f"{float(server.get('memory_usage') or 0):.1f}%",
+                "subtext": f"OS: {server.get('operating_system') or 'N/A'}",
+                "tone": _health_tone(health),
+            },
+            {
+                "label": "Disk Usage",
+                "value": f"{float(server.get('disk_usage') or 0):.1f}%",
+                "subtext": f"Type: {server.get('server_type', 'N/A')}",
+                "tone": _health_tone(health),
+            },
+            {
+                "label": "Uptime",
+                "value": uptime_str,
+                "subtext": f"Agent: {server.get('agent_status', 'unknown')}",
+                "tone": "green" if health == "healthy" else "slate",
+            },
+        ]
+    )
+
+    hours_map = {"1 Hour": 1, "6 Hours": 6, "24 Hours": 24, "72 Hours": 72}
+    range_label = st.selectbox("Metrics Window", list(hours_map.keys()), index=2, key="srv_hours")
+    hours = hours_map[range_label]
+
+    token = st.session_state.get("token") or ""
+    items, m_code, _ = fetch_server_metrics(
+        API_URL, token, api.token_fingerprint(), server_id, hours, st.session_state.get("cache_nonce", 0)
+    )
+
+    tab_2d, tab_3d, tab_proc, tab_thresh = st.tabs(
+        ["Time-Series Metrics", "3D Resource Surface", "Top Processes", "Thresholds & Agent"]
+    )
+
+    with tab_2d:
+        if m_code == 200 and items:
+            df = pd.DataFrame(items)
+            df["timestamp"] = pd.to_datetime(df["timestamp"])
+            df = df.sort_values("timestamp")
+            st.plotly_chart(_render_metrics_history_charts(df), use_container_width=True)
+        else:
+            st.info("No metric samples collected in this window yet. Ensure the agent is connected.")
+
+    with tab_3d:
+        if m_code == 200 and items and len(items) >= 2:
+            df = pd.DataFrame(items)
+            df["timestamp"] = pd.to_datetime(df["timestamp"])
+            df = df.sort_values("timestamp")
+            st.plotly_chart(build_resource_surface_3d(df), use_container_width=True)
+        else:
+            st.info("At least 2 metric samples are needed to plot the 3D resource surface.")
+
+    with tab_proc:
+        if items:
+            latest = items[0]
+            processes = latest.get("processes") or {}
+            col_c, col_m = st.columns(2)
+            with col_c:
+                st.markdown("**Top CPU Processes**")
+                top_cpu = processes.get("top_cpu", [])
+                if top_cpu:
+                    st.dataframe(pd.DataFrame(top_cpu), use_container_width=True, hide_index=True)
+                else:
+                    st.caption("No CPU process snapshot reported.")
+            with col_m:
+                st.markdown("**Top Memory Processes**")
+                top_mem = processes.get("top_memory", [])
+                if top_mem:
+                    st.dataframe(pd.DataFrame(top_mem), use_container_width=True, hide_index=True)
+                else:
+                    st.caption("No memory process snapshot reported.")
+        else:
+            st.info("No process snapshots available yet.")
+
+    with tab_thresh:
+        thresholds = server.get("thresholds") or {}
+        with st.form(f"thresholds_{server_id}"):
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                cpu_w = st.number_input("CPU Warning (%)", 0.0, 100.0, float(thresholds.get("cpu_warning", 80.0)))
+                cpu_c = st.number_input("CPU Critical (%)", 0.0, 100.0, float(thresholds.get("cpu_critical", 95.0)))
+            with c2:
+                mem_w = st.number_input("Memory Warning (%)", 0.0, 100.0, float(thresholds.get("memory_warning", 85.0)))
+                mem_c = st.number_input("Memory Critical (%)", 0.0, 100.0, float(thresholds.get("memory_critical", 95.0)))
+            with c3:
+                disk_w = st.number_input("Disk Warning (%)", 0.0, 100.0, float(thresholds.get("disk_warning", 85.0)))
+                disk_c = st.number_input("Disk Critical (%)", 0.0, 100.0, float(thresholds.get("disk_critical", 90.0)))
+
+            if st.form_submit_button("Save Thresholds", type="primary", use_container_width=True):
+                resp = api.put(
+                    f"/servers/{server_id}/thresholds",
+                    json={
+                        "thresholds": {
+                            "cpu_warning": cpu_w,
+                            "cpu_critical": cpu_c,
+                            "memory_warning": mem_w,
+                            "memory_critical": mem_c,
+                            "disk_warning": disk_w,
+                            "disk_critical": disk_c,
+                        }
+                    },
+                )
+                if resp.status_code == 200:
+                    invalidate_data_cache()
+                    st.success("Alert thresholds saved.")
+                    st.rerun()
+                else:
+                    st.error("Failed to save thresholds.")
+
+        st.divider()
+        _render_install_agent_wizard(api, server_id)
+
+
+def render(api: APIClient) -> None:
+    st.title("🖥️ Servers & Metrics")
 
     with st.expander("➕ Add Server", expanded=False):
-
         with st.form("add_server_form"):
+            c1, c2 = st.columns(2)
+            with c1:
+                name = st.text_input("Server Name", placeholder="prod-api-01")
+                ip_address = st.text_input("IP Address", value="127.0.0.1")
+            with c2:
+                server_type = st.selectbox("Server Type", ["web", "api", "db", "cache", "local", "other"])
+                tags = st.text_input("Tags (comma-separated)", placeholder="production, linux")
 
-            name = st.text_input(
-                "Server Name",
-                placeholder="e.g. My Laptop"
-            )
-
-            ip_address = st.text_input(
-                "IP Address",
-                value="127.0.0.1"
-            )
-
-            server_type = st.selectbox(
-                "Server Type",
-                [
-                    "local",
-                    "web",
-                    "db",
-                    "api",
-                    "cache",
-                    "other",
-                ],
-            )
-
-            tags = st.text_input(
-                "Tags",
-                placeholder="production, windows, laptop"
-            )
-
-            submitted = st.form_submit_button(
-                "➕ Add Server",
-                use_container_width=True
-            )
-
-            if submitted:
-
-                if not name.strip():
-                    st.error("❌ Server name is required.")
-                    st.stop()
-
-                if not ip_address.strip():
-                    st.error("❌ IP address is required.")
-                    st.stop()
-
-                tags_list = [
-                    tag.strip()
-                    for tag in tags.split(",")
-                    if tag.strip()
-                ]
-
-                try:
-
-                    response = api.post(
+            if st.form_submit_button("Register Server", type="primary", use_container_width=True):
+                if not name.strip() or not ip_address.strip():
+                    st.error("Server name and IP address are required.")
+                else:
+                    resp = api.post(
                         "/servers",
                         json={
                             "name": name.strip(),
                             "ip_address": ip_address.strip(),
                             "server_type": server_type,
-                            "tags": tags_list,
+                            "tags": [t.strip() for t in tags.split(",") if t.strip()],
                         },
                     )
-
-                    if response.status_code in (200, 201):
-
-                        data = response.json()
-
-                        st.success(
-                            "✅ Server created successfully!"
-                        )
-
-                        # Show Server ID
-                        if data.get("id"):
-                            st.info(
-                                f"🆔 Server ID: `{data['id']}`"
-                            )
-
-                        st.success(
-                            "Now install the agent using the Install Agent button below."
-                        )
-
+                    if resp.status_code in (200, 201):
+                        created = resp.json()
+                        st.session_state["selected_server"] = created.get("id")
+                        invalidate_data_cache()
+                        st.success("Server registered. Generate an enrollment code below to connect the agent.")
                         st.rerun()
-
                     else:
+                        st.error(f"Failed to register server (HTTP {resp.status_code}).")
 
-                        st.error(
-                            f"❌ Server creation failed "
-                            f"(HTTP {response.status_code})"
-                        )
-
-                        st.code(
-                            response.text,
-                            language="text"
-                        )
-
-                except Exception as e:
-
-                    st.error(
-                        f"❌ Error creating server: {e}"
-                    )
-
-    # =========================================================
-    # SEARCH AND FILTER
-    # =========================================================
-    
-    col1, col2, col3 = st.columns([2, 2, 1])
-    
-    with col1:
-        search_query = st.text_input("🔍 Search servers", placeholder="Search by name, IP, or tags...")
-    
-    with col2:
-        status_filter = st.selectbox(
-            "Filter by Status",
-            ["All", "Online", "Offline", "Warning", "Critical"]
-        )
-    
-    with col3:
-        if st.button("🔄 Refresh", use_container_width=True):
-            st.rerun()
-
-    # =========================================================
-    # AUTH CHECK
-    # =========================================================
-
-    token = st.session_state.get("token")
-
-    if not token:
-
-        st.error(
-            "🔐 You are not logged in."
-        )
-
-        st.info(
-            "Please logout and login again."
-        )
-
-        return
-
-    # =========================================================
-    # GET SERVERS
-    # =========================================================
-
-    try:
-
-        response = api.get("/servers")
-
-    except Exception as e:
-
-        st.error(
-            f"❌ Could not connect to backend:\n\n{e}"
-        )
-
-        return
-
-    # =========================================================
-    # RESPONSE STATUS
-    # =========================================================
-
-    if response.status_code == 401:
-
-        st.error(
-            "🔐 Authentication expired."
-        )
-
-        st.info(
-            "Please logout and login again."
-        )
-
-        return
-
-    if response.status_code == 403:
-
-        st.error(
-            "🚫 You don't have permission to view servers."
-        )
-
-        return
-
-    if response.status_code != 200:
-
-        st.error(
-            f"❌ Failed to load servers.\n\n"
-            f"HTTP Status: {response.status_code}"
-        )
-
-        st.code(
-            response.text,
-            language="text"
-        )
-
-        return
-
-    # =========================================================
-    # PARSE JSON
-    # =========================================================
-
-    try:
-
-        data = response.json()
-
-    except Exception:
-
-        st.error(
-            "❌ Backend returned invalid JSON."
-        )
-
-        st.code(
-            response.text,
-            language="text"
-        )
-
-        return
-
-    # =========================================================
-    # NORMALIZE SERVER RESPONSE
-    # =========================================================
-
-    if isinstance(data, dict):
-
-        servers = data.get("items", [])
-
-        if not servers:
-            possible_servers = data.get("data")
-
-            if isinstance(possible_servers, list):
-                servers = possible_servers
-
-            elif isinstance(possible_servers, dict):
-                servers = possible_servers.get(
-                    "items",
-                    []
-                )
-
-    elif isinstance(data, list):
-
-        servers = data
-
-    else:
-
-        servers = []
-
-    # =========================================================
-    # APPLY FILTERS
-    # =========================================================
-    
-    if search_query:
-        search_query = search_query.lower()
-        servers = [
-            s for s in servers
-            if search_query in s.get("name", "").lower()
-            or search_query in s.get("ip_address", "").lower()
-            or search_query in str(s.get("tags", [])).lower()
-        ]
-    
-    if status_filter != "All":
-        if status_filter == "Online":
-            servers = [s for s in servers if s.get("status") == "running"]
-        elif status_filter == "Offline":
-            servers = [s for s in servers if s.get("status") in ["stopped", "offline"]]
-        elif status_filter == "Warning":
-            servers = [s for s in servers if s.get("health_status") == "warning"]
-        elif status_filter == "Critical":
-            servers = [s for s in servers if s.get("health_status") == "critical"]
-
-    # =========================================================
-    # NO SERVERS
-    # =========================================================
-
-    if not servers:
-
-        st.info(
-            "📭 No servers found matching your criteria."
-        )
-
-        return
-
-    # =========================================================
-    # SERVER COUNT
-    # =========================================================
-
-    st.success(
-        f"✅ {len(servers)} server(s) found."
+    token = st.session_state.get("token") or ""
+    servers, status_code, err = fetch_servers(
+        API_URL, token, api.token_fingerprint(), st.session_state.get("cache_nonce", 0)
     )
 
-    # =========================================================
-    # SERVER CARDS
-    # =========================================================
+    if status_code == 401:
+        st.warning("Session expired. Please sign in again.")
+        api.clear_session()
+        st.rerun()
+        return
 
-    for server in servers:
+    if status_code != 200 and not servers:
+        st.error(f"Failed to load servers (HTTP {status_code or 'network error'}).")
+        if err:
+            st.caption(err)
+        return
 
-        if not isinstance(server, dict):
+    if not servers:
+        st.info("No servers registered yet. Add your first server above.")
+        return
+
+    f1, f2 = st.columns([2, 1])
+    with f1:
+        query = st.text_input("Filter by name, IP, or tag", placeholder="Search nodes...").strip().lower()
+    with f2:
+        health_filter = st.selectbox("Health Filter", ["All", "healthy", "warning", "critical", "offline"])
+
+    filtered: List[Dict[str, Any]] = []
+    for srv in servers:
+        if query:
+            haystack = f"{srv.get('name', '')} {srv.get('ip_address', '')} {srv.get('tags', [])}".lower()
+            if query not in haystack:
+                continue
+        if health_filter != "All" and str(srv.get("health_status", "")).lower() != health_filter:
             continue
+        filtered.append(srv)
 
-        server_id = server.get("id")
+    if not filtered:
+        st.info("No servers match the active filters.")
+        return
 
-        name = server.get(
-            "name",
-            "Unnamed Server"
+    # Server selection & delete bar
+    id_to_server = {str(s["id"]): s for s in filtered if s.get("id")}
+    server_ids = list(id_to_server.keys())
+    default_idx = (
+        server_ids.index(st.session_state["selected_server"])
+        if st.session_state.get("selected_server") in id_to_server
+        else 0
+    )
+
+    sel_col, del_col = st.columns([3, 1])
+    with sel_col:
+        selected_id = st.selectbox(
+            "Select Node for Deep-Dive",
+            server_ids,
+            index=default_idx,
+            format_func=lambda sid: (
+                f"{id_to_server[sid].get('name', 'Node')} "
+                f"({id_to_server[sid].get('ip_address', 'N/A')}) — "
+                f"{str(id_to_server[sid].get('health_status', 'unknown')).upper()}"
+            ),
         )
-
-        # -----------------------------------------------------
-        # GET LATEST SERVER DATA
-        # -----------------------------------------------------
-
-        if server_id:
-
-            try:
-
-                detail_response = api.get(
-                    f"/servers/{server_id}"
-                )
-
-                if detail_response.status_code == 200:
-
-                    latest_server = (
-                        detail_response.json()
-                    )
-
-                    if isinstance(
-                        latest_server,
-                        dict
-                    ):
-
-                        server.update(
-                            latest_server
-                        )
-
-            except Exception:
-                pass
-
-        # -----------------------------------------------------
-        # SERVER VALUES
-        # -----------------------------------------------------
-
-        status = server.get(
-            "status",
-            "unknown"
-        )
-
-        health = server.get(
-            "health_status",
-            "unknown"
-        )
-
-        ip_address = server.get(
-            "ip_address",
-            "N/A"
-        )
-
-        server_type = server.get(
-            "server_type",
-            "N/A"
-        )
-
-        operating_system = server.get(
-            "operating_system"
-        ) or "N/A"
-
-        hostname = server.get(
-            "hostname"
-        ) or "N/A"
-
-        last_seen = server.get(
-            "last_seen"
-        ) or "Never"
-
-        # -----------------------------------------------------
-        # SAFE NUMBERS
-        # -----------------------------------------------------
-
-        try:
-            cpu = float(
-                server.get(
-                    "cpu_usage",
-                    0
-                ) or 0
-            )
-        except (TypeError, ValueError):
-            cpu = 0.0
-
-        try:
-            memory = float(
-                server.get(
-                    "memory_usage",
-                    0
-                ) or 0
-            )
-        except (TypeError, ValueError):
-            memory = 0.0
-
-        try:
-            disk = float(
-                server.get(
-                    "disk_usage",
-                    0
-                ) or 0
-            )
-        except (TypeError, ValueError):
-            disk = 0.0
-
-        # -----------------------------------------------------
-        # HEALTH ICON
-        # -----------------------------------------------------
-
-        health_icons = {
-            "healthy": "🟢",
-            "warning": "🟡",
-            "critical": "🔴",
-            "offline": "⚫",
-            "unknown": "⚪",
-        }
-
-        icon = health_icons.get(
-            str(health).lower(),
-            "⚪"
-        )
-
-        # =====================================================
-        # SERVER CONTAINER
-        # =====================================================
-
-        with st.container():
-
-            col1, col2, col3, col4 = st.columns(
-                [3, 2, 2, 2]
-            )
-
-            # -------------------------------------------------
-            # SERVER INFORMATION
-            # -------------------------------------------------
-
-            with col1:
-
-                st.subheader(
-                    f"{icon} {name}"
-                )
-
-                st.write(
-                    f"**IP:** {ip_address}  "
-                    f"| **Type:** {server_type}"
-                )
-
-                st.write(
-                    f"**Status:** {status}  "
-                    f"| **Health:** {health}"
-                )
-
-                st.write(
-                    f"**Hostname:** {hostname}"
-                )
-
-                st.write(
-                    f"**OS:** {operating_system}"
-                )
-
-                st.write(
-                    f"**Last seen:** {last_seen}"
-                )
-
-            # -------------------------------------------------
-            # METRICS
-            # -------------------------------------------------
-
-            with col2:
-
-                st.metric(
-                    "CPU",
-                    f"{cpu:.1f}%"
-                )
-
-                st.metric(
-                    "Memory",
-                    f"{memory:.1f}%"
-                )
-
-                st.metric(
-                    "Disk",
-                    f"{disk:.1f}%"
-                )
-
-            # -------------------------------------------------
-            # ACTIONS
-            # -------------------------------------------------
-
-            with col3:
-
-                if server_id:
-
-                    if st.button(
-                        "📊 Details",
-                        key=f"details_{server_id}",
-                        use_container_width=True
-                    ):
-
-                        st.session_state.selected_server = (
-                            server_id
-                        )
-
-                        st.session_state.page = (
-                            "Server Detail"
-                        )
-
-                        st.rerun()
-
-                    if st.button(
-                        "📥 Install Agent",
-                        key=f"install_{server_id}",
-                        use_container_width=True
-                    ):
-                        st.session_state[f"show_install_{server_id}"] = True
-                        st.rerun()
-
-            # -------------------------------------------------
-            # DELETE
-            # -------------------------------------------------
-
-            with col4:
-
-                if server_id:
-
-                    if st.button(
-                        "🗑️ Delete",
-                        key=f"delete_{server_id}",
-                        use_container_width=True
-                    ):
-
-                        try:
-
-                            delete_response = api.delete(
-                                f"/servers/{server_id}"
-                            )
-
-                            if delete_response.status_code in (
-                                200,
-                                204
-                            ):
-
-                                st.success(
-                                    "✅ Server deleted."
-                                )
-
-                                st.rerun()
-
-                            else:
-
-                                st.error(
-                                    f"❌ Delete failed "
-                                    f"(HTTP "
-                                    f"{delete_response.status_code})"
-                                )
-
-                                st.code(
-                                    delete_response.text,
-                                    language="text"
-                                )
-
-                        except Exception as e:
-
-                            st.error(
-                                f"❌ Delete error: {e}"
-                            )
-
-            # -------------------------------------------------
-            # INSTALL AGENT WIZARD
-            # -------------------------------------------------
-
-            if st.session_state.get(f"show_install_{server_id}"):
-                with st.expander("📥 Install Agent Wizard", expanded=True):
-                    show_install_agent_wizard(api, server_id, name)
-                    if st.button("Close Wizard", key=f"close_install_{server_id}"):
-                        del st.session_state[f"show_install_{server_id}"]
-                        st.rerun()
-
-            st.divider()
+        st.session_state["selected_server"] = selected_id
+    with del_col:
+        st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+        if st.button("🗑️ Delete Node", use_container_width=True):
+            del_resp = api.delete(f"/servers/{selected_id}")
+            if del_resp.status_code in (200, 204):
+                st.session_state["selected_server"] = None
+                invalidate_data_cache()
+                st.success("Server deleted.")
+                st.rerun()
+            else:
+                st.error("Failed to delete server.")
+
+    st.divider()
+    _render_server_deep_dive(api, id_to_server[selected_id])
