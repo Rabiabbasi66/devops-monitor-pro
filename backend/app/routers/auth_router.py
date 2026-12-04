@@ -1,8 +1,10 @@
+import re
 from datetime import datetime
 
 from beanie import PydanticObjectId
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from ..middleware.error_handler import UnauthorizedError
 from ..models.audit_log import AuditAction, AuditLog
 from ..models.user import User, UserRole
 from ..schemas.auth import (
@@ -25,22 +27,36 @@ from ..config import settings
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
+async def _find_user_by_email(email: str) -> User | None:
+    """Look up a user by normalized email with case-insensitive fallback."""
+    normalized = email.strip().lower()
+    user = await User.find_one({"email": normalized})
+    if user:
+        return user
+    return await User.find_one(
+        {"email": {"$regex": f"^{re.escape(normalized)}$", "$options": "i"}}
+    )
+
+
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 async def register(user_data: UserRegister):
-    existing_email = await User.find_one({"email": user_data.email})
+    normalized_email = str(user_data.email).strip().lower()
+    normalized_username = user_data.username.strip()
+
+    existing_email = await _find_user_by_email(normalized_email)
     if existing_email:
         raise HTTPException(status_code=409, detail="Email already registered")
 
-    existing_username = await User.find_one({"username": user_data.username})
+    existing_username = await User.find_one({"username": normalized_username})
     if existing_username:
         raise HTTPException(status_code=409, detail="Username already taken")
 
     hashed_password = get_password_hash(user_data.password)
     new_user = User(
-        email=user_data.email,
-        username=user_data.username,
+        email=normalized_email,
+        username=normalized_username,
         hashed_password=hashed_password,
-        full_name=user_data.full_name,
+        full_name=user_data.full_name.strip() if user_data.full_name else None,
         role=UserRole.USER,
         is_active=True,
         is_verified=False,
@@ -68,15 +84,23 @@ async def register(user_data: UserRegister):
 
 @router.post("/login", response_model=TokenResponse)
 async def login(login_data: UserLogin, request: Request):
-    user = await User.find_one({"email": login_data.email})
-    if not user or not verify_password(login_data.password, user.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
-            headers={"WWW-Authenticate": "Bearer"},
+    # 1. Check whether the account exists FIRST before validating password.
+    user = await _find_user_by_email(str(login_data.email))
+    if not user:
+        raise UnauthorizedError(
+            message="Account not registered. Please sign up first",
+            details={"code": "ACCOUNT_NOT_FOUND"},
         )
+
     if not user.is_active:
         raise HTTPException(status_code=403, detail="User account is inactive")
+
+    # 2. Validate password only after confirming the account exists.
+    if not verify_password(login_data.password, user.hashed_password):
+        raise UnauthorizedError(
+            message="Incorrect password",
+            details={"code": "INCORRECT_PASSWORD"},
+        )
 
     user.last_login = datetime.utcnow()
     user.updated_at = datetime.utcnow()
