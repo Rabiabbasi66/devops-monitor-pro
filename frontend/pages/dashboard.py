@@ -72,39 +72,24 @@ def _render_live_telemetry(api: APIClient) -> None:
     servers_list, srv_code, _ = fetch_servers(API_URL, token, token_key, nonce)
     pending_alerts, _, _ = fetch_alerts(API_URL, token, token_key, nonce, pending_only=True)
 
-    # Top status bar
-    head_left, head_right = st.columns([3, 1])
-    with head_left:
-        pill_tone = "green" if health.get("reachable") else "red"
-        pill_text = (
-            f"API Connected ({health.get('latency_ms', '-')}ms)"
-            if health.get("reachable")
-            else "API Unreachable"
-        )
-        st.markdown(status_pill_html(pill_text, pill_tone), unsafe_allow_html=True)
-    with head_right:
-        if st.session_state.get("auto_refresh"):
-            st.caption(f"Auto-refreshing every {AUTO_REFRESH_SECONDS}s")
-
-    # Static banner - always shown (lite mode is default)
+    # Clean static banner
     st.markdown(f"""
     <div style="
-        background: linear-gradient(135deg, rgba(56, 189, 248, 0.15), rgba(16, 185, 129, 0.08));
-        border: 1px solid rgba(56, 189, 248, 0.22);
+        background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(16, 185, 129, 0.06));
+        border: 1px solid rgba(56, 189, 248, 0.18);
         border-radius: 16px;
-        padding: 24px;
-        margin: 16px 0;
+        padding: 28px 24px;
+        margin: 20px 0;
         text-align: center;
-        transition: all 0.3s ease;
     ">
-        <h2 style="margin: 0; color: #F8FAFC; font-size: 1.5rem;">Infrastructure Command Center</h2>
-        <p style="margin: 8px 0 0 0; color: #94A3B8; font-size: 0.9rem;">
-            Monitoring {len(servers_list)} registered node(s) · {len(pending_alerts)} active alert(s)
+        <h2 style="margin: 0; color: #F8FAFC; font-size: 1.6rem; font-weight: 600;">Infrastructure Command Center</h2>
+        <p style="margin: 10px 0 0 0; color: #94A3B8; font-size: 0.95rem;">
+            {len(servers_list)} registered node(s) · {len(pending_alerts)} active alert(s)
         </p>
-        <div style="margin-top: 12px; display: flex; justify-content: center; gap: 20px;">
-            <span style="color: #10B981; font-size: 0.85rem;">● {sum(1 for s in servers_list if s.get('health_status') == 'healthy')} Healthy</span>
-            <span style="color: #F59E0B; font-size: 0.85rem;">● {sum(1 for s in servers_list if s.get('health_status') == 'warning')} Warning</span>
-            <span style="color: #EF4444; font-size: 0.85rem;">● {sum(1 for s in servers_list if s.get('health_status') == 'critical')} Critical</span>
+        <div style="margin-top: 16px; display: flex; justify-content: center; gap: 24px;">
+            <span style="color: #10B981; font-size: 0.85rem; font-weight: 500;">● {sum(1 for s in servers_list if s.get('health_status') == 'healthy')} Healthy</span>
+            <span style="color: #F59E0B; font-size: 0.85rem; font-weight: 500;">● {sum(1 for s in servers_list if s.get('health_status') == 'warning')} Warning</span>
+            <span style="color: #EF4444; font-size: 0.85rem; font-weight: 500;">● {sum(1 for s in servers_list if s.get('health_status') == 'critical')} Critical</span>
         </div>
     </div>
     """, unsafe_allow_html=True)
