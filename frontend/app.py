@@ -271,16 +271,16 @@ def main() -> None:
         servers.render(api)
     elif active_page == "Server Detail":
         server_detail.render(api)
-    elif active_page == "CI/CD & Deployments":
-        deployments.render(api)
-    elif active_page == "Logs":
-        logs.render(api)
     elif active_page == "Alerts":
         alerts.render(api)
     elif active_page == "Incidents":
         incidents.render(api)
     elif active_page == "Notifications":
         notifications.render(api)
+    elif active_page == "CI/CD & Deployments":
+        deployments.render(api)
+    elif active_page == "Logs":
+        logs.render(api)
     elif active_page == "Settings":
         settings.render(api)
 
