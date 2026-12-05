@@ -23,6 +23,10 @@ All documented features are covered by the backend test suite (`backend/tests/`,
 - **Real-time dashboard** - live metric and alert updates over WebSocket
 - **Audit logging** - admin-visible log of logins and resource changes
 - **Mobile-friendly dashboard** - responsive layout that works on phones and tablets
+- **3D Visualization** - Three.js interactive server network topology and Plotly 3D charts
+- **CI/CD Integration** - GitHub Actions workflow monitoring and deployment tracking
+- **Unified Logs** - aggregated operational logs from audit, alerts, server heartbeats, and API gateway
+- **Security Hardening** - rate limiting, CORS restrictions, input sanitization, HTML escaping, production safety checks
 
 > Note: WhatsApp and Telegram channels from earlier builds are **not** part of the current production flow. The production notification channel is email (Gmail/SMTP) only.
 
@@ -41,10 +45,22 @@ All documented features are covered by the backend test suite (`backend/tests/`,
   |  MonitoringService (health, offline loop)       |
   |  AlertService (thresholds, dedup, lifecycle)    |
   |  NotificationService -> Email (SMTP/Gmail)      |
+  |  Rate Limiting (slowapi) | CORS | Security      |
   +-------------------------------------------------+
                           |
                     MongoDB (Beanie ODM)
 ```
+
+## Security Features
+
+- **Rate Limiting** - slowapi-based rate limiting on auth endpoints (login: 5/min, signup: 3/min, check-email: 10/min, refresh: 20/min)
+- **CORS Protection** - restricted to explicit origins, production fails fast with wildcard
+- **Input Sanitization** - Pydantic validators reject control characters, enforce max lengths, strip whitespace
+- **HTML Escaping** - all user-provided data escaped with `html.escape()` in frontend
+- **Password Security** - bcrypt hashing, 72-byte limit enforcement, no stripping/lowercasing
+- **User Enumeration Prevention** - generic "Invalid email or password" for both cases
+- **Production Safety** - docs/redoc/openapi disabled in production, stack traces hidden
+- **Token Security** - JWT access (30 min) + refresh (7 days), refresh endpoint rejects access tokens
 
 ## Production Deployment
 
@@ -62,11 +78,14 @@ The dashboard resolves its API base in this order: `st.secrets["API_URL"]` -> `A
 The Streamlit dashboard is the single place clients interact with:
 
 - **Login / Register** page with JWT-backed sessions
-- **Dashboard** page - summary cards (total servers, online, critical), per-server cards with health icon and CPU/RAM/disk bars, live WebSocket updates
-- **Servers** page - add/edit/remove servers and run the **Install Agent** wizard
-- **Server detail** - live charts, metric history, recent alerts, top processes
+- **Dashboard** page - summary cards (total servers, online, critical), per-server cards with health icon and CPU/RAM/disk bars, live WebSocket updates, **3D Three.js hero visualization**
+- **Servers & Metrics** page - add/edit/remove servers, run the **Install Agent** wizard, view server details
+- **Server Detail** - live charts, metric history, recent alerts, top processes, threshold configuration
+- **CI/CD & Deployments** page - GitHub Actions workflow runs, pipeline status, deployment history
+- **Logs** page - unified operational logs (audit, alerts, server heartbeats, API gateway)
 - **Alerts** page - acknowledge, resolve and reopen alerts
 - **Incidents** page - group and track related alerts
+- **Notifications** page - view and manage all notifications
 - **Settings** page - email notification setup, Gmail verification, test email, admin audit logs and users
 
 ## Server and Agent Monitoring
@@ -253,23 +272,27 @@ All three workflows are green on the current `main` branch.
 |   |   +-- main.py                  # FastAPI app, lifespan, background loop
 |   |   +-- config.py                # pydantic-settings (backend/.env)
 |   |   +-- database.py              # Motor client + init_beanie
+|   |   +-- rate_limit.py            # slowapi rate limiter with client IP detection
 |   |   +-- models/                  # Beanie documents (user, server, metric, alert,
 |   |   |                            #   alert_rule, incident, notification,
 |   |   |                            #   notification_settings, email_verification)
-|   |   +-- schemas/                 # Pydantic request/response models
+|   |   +-- schemas/                 # Pydantic request/response models with sanitization
 |   |   +-- repositories/            # Data-access layer
 |   |   +-- routers/                 # API route modules
 |   |   +-- services/                # Business logic + email provider
 |   |   +-- middleware/              # Error handler + request logging
 |   |   +-- utils/                   # security (JWT/bcrypt), validators, secret masking
-|   +-- tests/                       # pytest suite (83 tests)
+|   +-- tests/                       # pytest suite (security tests included)
 |   +-- Dockerfile
 |   +-- requirements.txt
 +-- frontend/
-|   +-- app.py                       # Streamlit shell + login/register
-|   +-- api/client.py                # REST client (API_URL resolution)
+|   +-- app.py                       # Streamlit shell + login/register + navigation
+|   +-- api/client.py                # REST client (API_URL resolution, rate limit handling)
 |   +-- pages/                       # dashboard, servers, server_detail, alerts,
-|   |                                #   incidents, settings
+|   |                                #   incidents, notifications, settings,
+|   |                                #   deployments, logs
+|   +-- components/                  # hero_3d, charts_3d, kpi_cards, styles
+|   +-- services/                    # data_service (cached API calls)
 |   +-- config.py                    # production API URL default + overrides
 |   +-- runtime.txt                  # Streamlit Cloud Python version
 +-- agent/
@@ -288,16 +311,19 @@ All three workflows are green on the current `main` branch.
 +-- .github/workflows/               # tests.yml, docker.yml, build-agent-release.yml
 +-- docker-compose.yml
 +-- README.md
++-- CHANGELOG.md                     # Version history and changes
++-- DEPLOYMENT.md                    # Production deployment guide
 ```
 
 ## Technologies Used
 
-- **Backend:** Python 3.11, FastAPI, Uvicorn, MongoDB + Beanie (Motor), Pydantic/pydantic-settings, Passlib bcrypt, PyJWT, WebSockets
-- **Frontend:** Streamlit, Requests, python-dotenv
+- **Backend:** Python 3.11, FastAPI, Uvicorn, MongoDB + Beanie (Motor), Pydantic/pydantic-settings, Passlib bcrypt, PyJWT, WebSockets, slowapi (rate limiting)
+- **Frontend:** Streamlit, Requests, python-dotenv, Plotly (3D charts), Three.js (via CDN), pandas
 - **Agent:** Python, psutil, Requests, PyInstaller, Inno Setup 6 (Windows installer)
 - **Database:** MongoDB (replica set recommended in production)
 - **Deployment:** Vercel (API), Streamlit Cloud (dashboard), Docker / docker-compose (self-hosting)
 - **CI/CD:** GitHub Actions (tests with MongoDB service, Docker build, agent release pipeline)
+- **Security:** slowapi, CORS middleware, HTML escaping, input sanitization, JWT tokens
 
 ## Troubleshooting
 
@@ -320,6 +346,24 @@ All three workflows are green on the current `main` branch.
 - SMTP credentials are platform-only (environment variables), redacted from logs/errors, never returned by the API and never stored on user documents
 - `backend/.env`, `agent/agent_config.json` and build artifacts are gitignored - never commit secrets
 - Client builds always use HTTPS; the agent build script rejects `http://` and localhost API URLs
+- **Rate Limiting**: slowapi limits on auth endpoints (login: 5/min, signup: 3/min, check-email: 10/min, refresh: 20/min)
+- **CORS**: Restricted to explicit origins; production fails fast with wildcard
+- **Input Sanitization**: Pydantic validators reject control characters, enforce max lengths
+- **HTML Escaping**: All user-provided data escaped with `html.escape()` in frontend
+- **User Enumeration Prevention**: Generic "Invalid email or password" for both cases
+- **Production Safety**: Docs/redoc/openapi disabled in production, stack traces hidden
+
+## Version History
+
+| Version | Date | Changes |
+|---------|------|---------|
+| **v2.2.0** | 2025-12-05 | Production readiness: rate limiting, CORS security, input sanitization, HTML escaping, 3D dashboard, CI/CD & Logs pages, security tests |
+| v2.1.0 | 2025-12-04 | Security hardening: rate limiting, CORS restrictions, password handling, user enumeration prevention |
+| v2.1.2 | 2025-09-14 | Windows agent installer release |
+| v2.1.1 | 2025-09-14 | Installer build fix |
+| v2.1.0 | 2025-09-14 | First installer release |
+
+See [CHANGELOG.md](CHANGELOG.md) for detailed version history.
 
 ## Author
 
