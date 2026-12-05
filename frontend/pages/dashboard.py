@@ -1,12 +1,10 @@
-"""Core Overview Dashboard with 3D Hero, Plotly 3D Topology, and live auto-refresh."""
+"""Core Overview Dashboard with live telemetry."""
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
 from api.client import APIClient
-from components.charts_3d import build_topology_3d
-from components.hero_3d import render_3d_network_hero
 from components.kpi_cards import render_kpi_grid
 from components.styles import status_pill_html
 from config import ACCENT_COLOR, API_URL, AUTO_REFRESH_SECONDS
@@ -165,13 +163,8 @@ def _render_live_telemetry(api: APIClient) -> None:
         ]
     )
 
-    col_3d, col_bar = st.columns([1.05, 1])
-    with col_3d:
-        st.markdown("#### 3D Infrastructure Topology")
-        st.plotly_chart(build_topology_3d(servers_list), use_container_width=True)
-    with col_bar:
-        st.markdown("#### Fleet Resource Utilization")
-        st.plotly_chart(_render_resource_chart(servers_list), use_container_width=True)
+    st.markdown("#### Fleet Resource Utilization")
+    st.plotly_chart(_render_resource_chart(servers_list), use_container_width=True)
 
     st.markdown("#### Service & Node Health Matrix")
     rows = []
