@@ -86,11 +86,13 @@ def _render_live_telemetry(api: APIClient) -> None:
         if st.session_state.get("auto_refresh"):
             st.caption(f"Auto-refreshing every {AUTO_REFRESH_SECONDS}s")
 
+    # 3D hero - lazy loaded, shows static gradient until Three.js loads
     render_3d_network_hero(
         title="Infrastructure Command Center",
         subtitle=f"Monitoring {len(servers_list)} registered node(s) · {len(pending_alerts)} active alert(s)",
         servers=servers_list,
-        height=200,
+        height=180,
+        lazy_load=True,
     )
 
     if status_code == 401 or srv_code == 401:

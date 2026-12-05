@@ -10,7 +10,8 @@ def render_3d_network_hero(
     title: str = "DEVOPS MONITOR PRO",
     subtitle: str = "Live Infrastructure Mesh & Telemetry",
     servers: Optional[List[Dict]] = None,
-    height: int = 215,
+    height: int = 180,
+    lazy_load: bool = True,
 ) -> None:
     """Render a lightweight, mouse-reactive Three.js 3D server constellation banner.
 
@@ -18,6 +19,7 @@ def render_3d_network_hero(
       fast load and 60fps performance on desktop and mobile.
     - Falls back cleanly to an animated HTML5 Canvas 2D mesh if WebGL or the
       Three.js CDN script is unavailable.
+    - Lazy loads Three.js to improve initial page load performance.
     """
     node_payload = []
     for srv in (servers or [])[:16]:
@@ -124,6 +126,15 @@ def render_3d_network_hero(
         font-size: clamp(0.76rem, 1.4vw, 0.9rem);
         color: #94A3B8;
       }}
+      .loading-indicator {{
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        color: #94A3B8;
+        font-size: 12px;
+        pointer-events: none;
+      }}
       @media (max-width: 600px) {{
         .hint {{ display: none; }}
         .hud-overlay {{ padding: 14px 16px; }}
@@ -133,6 +144,7 @@ def render_3d_network_hero(
     <body>
       <div class="hero-wrap" id="heroWrap">
         <canvas id="sceneCanvas"></canvas>
+        <div class="loading-indicator" id="loadingIndicator">Loading 3D mesh...</div>
         <div class="hud-overlay">
           <div class="hud-top">
             <span class="badge"><span class="dot"></span>3D TELEMETRY MESH</span>
@@ -145,8 +157,6 @@ def render_3d_network_hero(
         </div>
       </div>
 
-      <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"
-              crossorigin="anonymous" referrerpolicy="no-referrer"></script>
       <script>
         (function () {{
           document.getElementById("heroTitle").textContent = {safe_title};
@@ -155,6 +165,7 @@ def render_3d_network_hero(
           const serverNodes = {nodes_json};
           const wrap = document.getElementById("heroWrap");
           const canvas = document.getElementById("sceneCanvas");
+          const loadingIndicator = document.getElementById("loadingIndicator");
           const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
           const HEALTH_HEX = {{
@@ -177,7 +188,12 @@ def render_3d_network_hero(
             if (e.touches && e.touches[0]) onPointer(e.touches[0].clientX, e.touches[0].clientY);
           }}, {{ passive: true }});
 
+          function hideLoading() {{
+            if (loadingIndicator) loadingIndicator.style.display = "none";
+          }}
+
           function startCanvasFallback() {{
+            hideLoading();
             const ctx = canvas.getContext("2d");
             if (!ctx) return;
             const pts = [];
@@ -231,102 +247,126 @@ def render_3d_network_hero(
             draw();
           }}
 
-          if (typeof THREE === "undefined") {{
-            startCanvasFallback();
-            return;
+          function loadThreeJS() {{
+            return new Promise((resolve, reject) => {{
+              const script = document.createElement("script");
+              script.src = "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js";
+              script.crossOrigin = "anonymous";
+              script.referrerPolicy = "no-referrer";
+              script.onload = resolve;
+              script.onerror = reject;
+              document.head.appendChild(script);
+            }});
           }}
 
-          let renderer;
-          try {{
-            renderer = new THREE.WebGLRenderer({{ canvas, alpha: true, antialias: true }});
-          }} catch (err) {{
-            startCanvasFallback();
-            return;
-          }}
-
-          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-          renderer.setSize(wrap.clientWidth, wrap.clientHeight);
-
-          const scene = new THREE.Scene();
-          const camera = new THREE.PerspectiveCamera(
-            48, wrap.clientWidth / Math.max(1, wrap.clientHeight), 0.1, 100
-          );
-          camera.position.set(0, 0.6, 8.6);
-
-          const group = new THREE.Group();
-          group.position.x = 1.8;
-          scene.add(group);
-
-          // Wireframe core network globe
-          const globeGeo = new THREE.IcosahedronGeometry(2.1, 1);
-          const globeWire = new THREE.WireframeGeometry(globeGeo);
-          const globeLines = new THREE.LineSegments(
-            globeWire,
-            new THREE.LineBasicMaterial({{ color: 0x38bdf8, transparent: true, opacity: 0.24 }})
-          );
-          group.add(globeLines);
-
-          // Orbiting server nodes
-          const nodeCount = Math.max(12, serverNodes.length);
-          const nodeMeshes = [];
-          const linkPositions = [];
-          const sphereGeo = new THREE.SphereGeometry(0.11, 12, 12);
-
-          for (let i = 0; i < nodeCount; i++) {{
-            const phi = Math.acos(1 - (2 * (i + 0.5)) / nodeCount);
-            const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-            const radius = 2.65 + (i % 3) * 0.28;
-            const x = radius * Math.sin(phi) * Math.cos(theta);
-            const y = radius * Math.cos(phi) * 0.72;
-            const z = radius * Math.sin(phi) * Math.sin(theta);
-
-            const health = serverNodes[i] ? serverNodes[i].health : "unknown";
-            const colorHex = HEALTH_HEX[health] || 0x38bdf8;
-            const mat = new THREE.MeshBasicMaterial({{ color: colorHex }});
-            const mesh = new THREE.Mesh(sphereGeo, mat);
-            mesh.position.set(x, y, z);
-            mesh.userData = {{ basePos: new THREE.Vector3(x, y, z), phase: i * 0.6 }};
-            group.add(mesh);
-            nodeMeshes.push(mesh);
-
-            linkPositions.push(0, 0, 0, x, y, z);
-          }}
-
-          const linkGeo = new THREE.BufferGeometry();
-          linkGeo.setAttribute("position", new THREE.Float32BufferAttribute(linkPositions, 3));
-          const linkLines = new THREE.LineSegments(
-            linkGeo,
-            new THREE.LineBasicMaterial({{ color: 0x38bdf8, transparent: true, opacity: 0.18 }})
-          );
-          group.add(linkLines);
-
-          function onResize() {{
-            const w = wrap.clientWidth;
-            const h = Math.max(1, wrap.clientHeight);
-            camera.aspect = w / h;
-            camera.updateProjectionMatrix();
-            renderer.setSize(w, h);
-            group.position.x = w < 560 ? 0.4 : 1.8;
-          }}
-          window.addEventListener("resize", onResize);
-          onResize();
-
-          let clock = 0;
-          function animate() {{
-            clock += 0.015;
-            if (!reducedMotion) {{
-              group.rotation.y += (targetX * 0.55 + clock * 0.16 - group.rotation.y) * 0.04;
-              group.rotation.x += (targetY * 0.32 - group.rotation.x) * 0.04;
-              for (const m of nodeMeshes) {{
-                const b = m.userData.basePos;
-                const offset = Math.sin(clock * 1.8 + m.userData.phase) * 0.06;
-                m.position.set(b.x, b.y + offset, b.z);
-              }}
+          async function initThreeJS() {{
+            try {{
+              await loadThreeJS();
+            }} catch (err) {{
+              startCanvasFallback();
+              return;
             }}
-            renderer.render(scene, camera);
-            if (!reducedMotion) requestAnimationFrame(animate);
+
+            let renderer;
+            try {{
+              renderer = new THREE.WebGLRenderer({{ canvas, alpha: true, antialias: true }});
+            }} catch (err) {{
+              startCanvasFallback();
+              return;
+            }}
+
+            hideLoading();
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+            renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+
+            const scene = new THREE.Scene();
+            const camera = new THREE.PerspectiveCamera(
+              48, wrap.clientWidth / Math.max(1, wrap.clientHeight), 0.1, 100
+            );
+            camera.position.set(0, 0.6, 8.6);
+
+            const group = new THREE.Group();
+            group.position.x = 1.8;
+            scene.add(group);
+
+            // Wireframe core network globe
+            const globeGeo = new THREE.IcosahedronGeometry(2.1, 1);
+            const globeWire = new THREE.WireframeGeometry(globeGeo);
+            const globeLines = new THREE.LineSegments(
+              globeWire,
+              new THREE.LineBasicMaterial({{ color: 0x38bdf8, transparent: true, opacity: 0.24 }})
+            );
+            group.add(globeLines);
+
+            // Orbiting server nodes
+            const nodeCount = Math.max(12, serverNodes.length);
+            const nodeMeshes = [];
+            const linkPositions = [];
+            const sphereGeo = new THREE.SphereGeometry(0.11, 10, 10);
+
+            for (let i = 0; i < nodeCount; i++) {{
+              const phi = Math.acos(1 - (2 * (i + 0.5)) / nodeCount);
+              const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+              const radius = 2.65 + (i % 3) * 0.28;
+              const x = radius * Math.sin(phi) * Math.cos(theta);
+              const y = radius * Math.cos(phi) * 0.72;
+              const z = radius * Math.sin(phi) * Math.sin(theta);
+
+              const health = serverNodes[i] ? serverNodes[i].health : "unknown";
+              const colorHex = HEALTH_HEX[health] || 0x38bdf8;
+              const mat = new THREE.MeshBasicMaterial({{ color: colorHex }});
+              const mesh = new THREE.Mesh(sphereGeo, mat);
+              mesh.position.set(x, y, z);
+              mesh.userData = {{ basePos: new THREE.Vector3(x, y, z), phase: i * 0.6 }};
+              group.add(mesh);
+              nodeMeshes.push(mesh);
+
+              linkPositions.push(0, 0, 0, x, y, z);
+            }}
+
+            const linkGeo = new THREE.BufferGeometry();
+            linkGeo.setAttribute("position", new THREE.Float32BufferAttribute(linkPositions, 3));
+            const linkLines = new THREE.LineSegments(
+              linkGeo,
+              new THREE.LineBasicMaterial({{ color: 0x38bdf8, transparent: true, opacity: 0.18 }})
+            );
+            group.add(linkLines);
+
+            function onResize() {{
+              const w = wrap.clientWidth;
+              const h = Math.max(1, wrap.clientHeight);
+              camera.aspect = w / h;
+              camera.updateProjectionMatrix();
+              renderer.setSize(w, h);
+              group.position.x = w < 560 ? 0.4 : 1.8;
+            }}
+            window.addEventListener("resize", onResize);
+            onResize();
+
+            let clock = 0;
+            function animate() {{
+              clock += 0.015;
+              if (!reducedMotion) {{
+                group.rotation.y += (targetX * 0.55 + clock * 0.16 - group.rotation.y) * 0.04;
+                group.rotation.x += (targetY * 0.32 - group.rotation.x) * 0.04;
+                for (const m of nodeMeshes) {{
+                  const b = m.userData.basePos;
+                  const offset = Math.sin(clock * 1.8 + m.userData.phase) * 0.06;
+                  m.position.set(b.x, b.y + offset, b.z);
+                }}
+              }}
+              renderer.render(scene, camera);
+              if (!reducedMotion) requestAnimationFrame(animate);
+            }}
+            animate();
           }}
-          animate();
+
+          // Lazy load Three.js after page is interactive
+          if ("requestIdleCallback" in window) {{
+            requestIdleCallback(() => initThreeJS(), {{ timeout: 2000 }});
+          }} else {{
+            setTimeout(initThreeJS, 100);
+          }}
         }})();
       </script>
     </body>
