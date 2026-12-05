@@ -87,13 +87,35 @@ def _render_live_telemetry(api: APIClient) -> None:
             st.caption(f"Auto-refreshing every {AUTO_REFRESH_SECONDS}s")
 
     # 3D hero - lazy loaded, shows static gradient until Three.js loads
-    render_3d_network_hero(
-        title="Infrastructure Command Center",
-        subtitle=f"Monitoring {len(servers_list)} registered node(s) · {len(pending_alerts)} active alert(s)",
-        servers=servers_list,
-        height=180,
-        lazy_load=True,
-    )
+    # Lite mode: show simple static banner for faster loading
+    if st.session_state.get("lite_mode", False):
+        # Simple static banner for lite mode
+        st.markdown(f"""
+        <div style="
+            background: linear-gradient(135deg, rgba(56, 189, 248, 0.15), rgba(16, 185, 129, 0.08));
+            border: 1px solid rgba(56, 189, 248, 0.22);
+            border-radius: 16px;
+            padding: 24px;
+            margin: 16px 0;
+            text-align: center;
+        ">
+            <h2 style="margin: 0; color: #F8FAFC; font-size: 1.5rem;">Infrastructure Command Center</h2>
+            <p style="margin: 8px 0 0 0; color: #94A3B8; font-size: 0.9rem;">
+                Monitoring {len(servers_list)} registered node(s) · {len(pending_alerts)} active alert(s)
+            </p>
+            <p style="margin: 12px 0 0 0; color: #64748B; font-size: 0.8rem;">
+                Lite mode enabled - 3D visualization disabled for faster loading
+            </p>
+        </div>
+        """, unsafe_allow_html=True)
+    else:
+        render_3d_network_hero(
+            title="Infrastructure Command Center",
+            subtitle=f"Monitoring {len(servers_list)} registered node(s) · {len(pending_alerts)} active alert(s)",
+            servers=servers_list,
+            height=180,
+            lazy_load=True,
+        )
 
     if status_code == 401 or srv_code == 401:
         st.warning("Your session has expired. Please sign in again.")
