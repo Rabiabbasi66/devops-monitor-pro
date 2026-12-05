@@ -6,15 +6,19 @@ from api.client import APIClient, evaluate_password_strength
 from components.hero_3d import render_3d_network_hero
 from components.styles import inject_global_styles, status_pill_html
 from config import APP_NAME, APP_TAGLINE
-from pages import alerts, dashboard, deployments, logs, servers
+from pages import alerts, dashboard, deployments, incidents, logs, notifications, server_detail, servers, settings
 from services.data_service import invalidate_data_cache
 
 PAGES = {
     "Dashboard": "📊",
     "Servers & Metrics": "🖥️",
+    "Server Detail": "📈",
     "CI/CD & Deployments": "🚀",
     "Logs": "📜",
     "Alerts": "🚨",
+    "Incidents": "🚨",
+    "Notifications": "🔔",
+    "Settings": "⚙️",
 }
 
 
@@ -265,12 +269,20 @@ def main() -> None:
         dashboard.render(api)
     elif active_page == "Servers & Metrics":
         servers.render(api)
+    elif active_page == "Server Detail":
+        server_detail.render(api)
     elif active_page == "CI/CD & Deployments":
         deployments.render(api)
     elif active_page == "Logs":
         logs.render(api)
     elif active_page == "Alerts":
         alerts.render(api)
+    elif active_page == "Incidents":
+        incidents.render(api)
+    elif active_page == "Notifications":
+        notifications.render(api)
+    elif active_page == "Settings":
+        settings.render(api)
 
 
 if __name__ == "__main__":
