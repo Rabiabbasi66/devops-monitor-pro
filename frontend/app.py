@@ -13,11 +13,11 @@ PAGES = {
     "Dashboard": "📊",
     "Servers & Metrics": "🖥️",
     "Server Detail": "📈",
-    "CI/CD & Deployments": "🚀",
-    "Logs": "📜",
     "Alerts": "🚨",
     "Incidents": "🚨",
     "Notifications": "🔔",
+    "CI/CD & Deployments": "🚀",
+    "Logs": "📜",
     "Settings": "⚙️",
 }
 
@@ -35,7 +35,6 @@ def _init_session_state() -> None:
         "cache_nonce": 0,
         "auto_refresh": False,
         "login_notice": None,
-        "lite_mode": False,
     }
     for key, default in defaults.items():
         if key not in st.session_state:
@@ -232,7 +231,6 @@ def _render_sidebar(api: APIClient) -> None:
 
             st.divider()
             st.toggle("Live Auto-Refresh (30s)", key="auto_refresh")
-            st.toggle("⚡ Lite Mode (faster load)", key="lite_mode")
 
             col_ref, col_out = st.columns(2)
             with col_ref:
