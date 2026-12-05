@@ -3,7 +3,6 @@
 import streamlit as st
 
 from api.client import APIClient, evaluate_password_strength
-from components.hero_3d import render_3d_network_hero
 from components.styles import inject_global_styles, status_pill_html
 from config import APP_NAME, APP_TAGLINE
 from pages import alerts, dashboard, deployments, incidents, logs, notifications, server_detail, servers, settings
@@ -84,12 +83,17 @@ def _render_password_strength(password: str) -> None:
 
 
 def _render_auth_view(api: APIClient) -> None:
-    """Render the 3D hero and Sign In / Sign Up authentication experience."""
-    render_3d_network_hero(
-        title=APP_NAME,
-        subtitle=APP_TAGLINE,
-        height=200,
-    )
+    """Render the authentication experience."""
+    st.markdown(f"""
+    <div style="
+        text-align: center;
+        padding: 40px 20px;
+        margin-bottom: 20px;
+    ">
+        <h1 style="color: #F8FAFC; font-size: 2rem; margin: 0;">⚡ {APP_NAME}</h1>
+        <p style="color: #94A3B8; font-size: 1rem; margin: 8px 0 0 0;">{APP_TAGLINE}</p>
+    </div>
+    """, unsafe_allow_html=True)
 
     _, center_col, _ = st.columns([1, 2.1, 1])
     with center_col:
