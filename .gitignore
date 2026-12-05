@@ -38,3 +38,8 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+
+# Development tools
+.freebuff/
+_diag_expr.py
+_validate_api_url.py

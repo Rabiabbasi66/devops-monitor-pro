@@ -23,6 +23,7 @@ from ..utils.security import (
     verify_password,
 )
 from ..config import settings
+from ..rate_limit import limiter
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -39,7 +40,8 @@ async def _find_user_by_email(email: str) -> User | None:
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
-async def register(user_data: UserRegister):
+@limiter.limit(settings.RATE_LIMIT_SIGNUP)
+async def register(user_data: UserRegister, request: Request):
     normalized_email = str(user_data.email).strip().lower()
     normalized_username = user_data.username.strip()
 
@@ -83,24 +85,18 @@ async def register(user_data: UserRegister):
 
 
 @router.post("/login", response_model=TokenResponse)
+@limiter.limit(settings.RATE_LIMIT_LOGIN)
 async def login(login_data: UserLogin, request: Request):
-    # 1. Check whether the account exists FIRST before validating password.
+    # SECURITY: Return generic error for both cases to prevent user enumeration
     user = await _find_user_by_email(str(login_data.email))
-    if not user:
-        raise UnauthorizedError(
-            message="Account not registered. Please sign up first",
-            details={"code": "ACCOUNT_NOT_FOUND"},
+    if not user or not verify_password(login_data.password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+            headers={"WWW-Authenticate": "Bearer"},
         )
-
     if not user.is_active:
         raise HTTPException(status_code=403, detail="User account is inactive")
-
-    # 2. Validate password only after confirming the account exists.
-    if not verify_password(login_data.password, user.hashed_password):
-        raise UnauthorizedError(
-            message="Incorrect password",
-            details={"code": "INCORRECT_PASSWORD"},
-        )
 
     user.last_login = datetime.utcnow()
     user.updated_at = datetime.utcnow()
@@ -122,7 +118,8 @@ async def login(login_data: UserLogin, request: Request):
 
 
 @router.post("/refresh", response_model=TokenResponse)
-async def refresh_token(body: RefreshTokenRequest):
+@limiter.limit(settings.RATE_LIMIT_REFRESH)
+async def refresh_token(body: RefreshTokenRequest, request: Request):
     payload = decode_token(body.refresh_token)
     if not payload:
         raise HTTPException(status_code=401, detail="Invalid refresh token")

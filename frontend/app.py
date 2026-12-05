@@ -135,25 +135,9 @@ def _render_auth_view(api: APIClient) -> None:
                     if result.ok:
                         st.session_state.auth_prefill_email = ""
                         st.rerun()
-                    elif result.code == "ACCOUNT_NOT_FOUND":
-                        st.session_state["unregistered_email"] = email.strip().lower()
                     else:
-                        st.session_state.pop("unregistered_email", None)
+                        # Show generic error for all auth failures (prevents user enumeration)
                         st.error(result.message)
-
-                if st.session_state.get("unregistered_email"):
-                    st.error("Account not registered. Please sign up first")
-                    if st.button(
-                        "Sign Up",
-                        type="primary",
-                        use_container_width=True,
-                        key="cta_signup_from_login",
-                    ):
-                        st.session_state.auth_prefill_email = st.session_state.pop(
-                            "unregistered_email", ""
-                        )
-                        st.session_state.auth_mode = "signup"
-                        st.rerun()
         else:
             with st.container(border=True):
                 st.markdown("#### Create Operator Account")

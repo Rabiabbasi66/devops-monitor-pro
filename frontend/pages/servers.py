@@ -175,8 +175,10 @@ def _render_server_deep_dive(api: APIClient, server: Dict[str, Any]) -> None:
         else (f"{uptime / 3600:.1f}h" if uptime > 3600 else f"{uptime:.0f}s")
     )
 
+    import html
+    safe_server_name = html.escape(str(server.get('name', 'Node')))
     st.markdown(
-        f"### {server.get('name', 'Node')} &nbsp; {status_pill_html(health.upper(), _health_tone(health))}",
+        f"### {safe_server_name} &nbsp; {status_pill_html(health.upper(), _health_tone(health))}",
         unsafe_allow_html=True,
     )
 

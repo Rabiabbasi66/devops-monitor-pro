@@ -216,26 +216,24 @@ class APIClient:
                 user=st.session_state.get("user"),
             )
 
+        # Handle rate limiting
+        if response.status_code == 429:
+            return AuthResult(
+                ok=False,
+                code="RATE_LIMITED",
+                message="Too many login attempts. Please wait a minute and try again.",
+            )
+
         msg, code = _extract_error(response)
         msg_lower = msg.lower()
 
-        if (
-            code == "ACCOUNT_NOT_FOUND"
-            or response.status_code == 404
-            or "not registered" in msg_lower
-            or "sign up" in msg_lower
-        ):
+        # SECURITY: Backend now returns generic "Invalid email or password" for both cases
+        # to prevent user enumeration. We treat all 401s the same.
+        if response.status_code == 401 or "invalid email or password" in msg_lower:
             return AuthResult(
                 ok=False,
-                code="ACCOUNT_NOT_FOUND",
-                message="Account not registered. Please sign up first",
-            )
-
-        if code == "INCORRECT_PASSWORD" or "incorrect password" in msg_lower:
-            return AuthResult(
-                ok=False,
-                code="INCORRECT_PASSWORD",
-                message="Incorrect password",
+                code="INVALID_CREDENTIALS",
+                message="Invalid email or password",
             )
 
         if response.status_code == 403:

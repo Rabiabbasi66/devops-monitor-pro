@@ -96,12 +96,48 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
 
 async def general_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Handle unexpected exceptions."""
+    from ..config import settings
+    
     logger.exception(f"Unexpected error: {str(exc)}")
+    
+    # In production, don't expose stack traces or internal details
+    if settings.ENVIRONMENT == "production":
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": True,
+                "message": "An unexpected error occurred",
+                "status_code": status.HTTP_500_INTERNAL_SERVER_ERROR,
+            }
+        )
+    
+    # In development, include more details for debugging
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
             "error": True,
             "message": "An unexpected error occurred",
+            "detail": str(exc),
             "status_code": status.HTTP_500_INTERNAL_SERVER_ERROR,
+        }
+    )
+
+
+async def not_found_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    """Handle 404 errors with a custom JSON response."""
+    if exc.status_code == status.HTTP_404_NOT_FOUND:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={
+                "detail": "Not found",
+                "path": request.url.path,
+            }
+        )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "error": True,
+            "message": exc.detail,
+            "status_code": exc.status_code,
         }
     )

@@ -204,8 +204,11 @@ def _render_live_telemetry(api: APIClient) -> None:
             with st.container(border=True):
                 c_info, c_act1, c_act2 = st.columns([3.5, 1, 1])
                 with c_info:
+                    import html
+                    safe_server_name = html.escape(str(server_name))
+                    safe_message = html.escape(str(message))
                     st.markdown(
-                        f"{status_pill_html(sev.upper(), tone)} &nbsp; **{server_name}** — {message}",
+                        f"{status_pill_html(sev.upper(), tone)} &nbsp; **{safe_server_name}** — {safe_message}",
                         unsafe_allow_html=True,
                     )
                 with c_act1:

@@ -23,9 +23,19 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
-    ALLOWED_ORIGINS: List[str] = ["*"]
+    ALLOWED_ORIGINS: str = "http://localhost:8501"
     FRONTEND_URL: str = "http://localhost:8501"
     BACKEND_URL: str = "http://localhost:8000"
+
+    # Rate limiting (slowapi format: "<count>/<period>")
+    RATE_LIMIT_LOGIN: str = "5/minute"
+    RATE_LIMIT_SIGNUP: str = "3/minute"
+    RATE_LIMIT_CHECK_EMAIL: str = "10/minute"
+    RATE_LIMIT_REFRESH: str = "20/minute"
+
+    # Trusted proxy settings (for X-Forwarded-For)
+    TRUSTED_PROXY: bool = False
+    RATE_LIMIT_STORAGE_URI: str = "memory://"
 
     MAX_LOGIN_ATTEMPTS: int = 5
     LOCKOUT_DURATION_MINUTES: int = 30
@@ -58,6 +68,11 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @property
+    def allowed_origins_list(self) -> list[str]:
+        """Parse comma-separated ALLOWED_ORIGINS into a clean list."""
+        return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
+
 
 settings = Settings()
 
@@ -75,4 +90,14 @@ if (
         "Refusing to start: ENVIRONMENT=production requires a strong SECRET_KEY "
         "of at least 32 random characters (set it in backend/.env)."
     )
+
+
+# Fail fast: refuse to start in production with wildcard or empty CORS origins.
+if settings.ENVIRONMENT == "production":
+    if not settings.allowed_origins_list or "*" in settings.allowed_origins_list:
+        raise RuntimeError(
+            "Refusing to start: ENVIRONMENT=production requires explicit "
+            "ALLOWED_ORIGINS (comma-separated, no wildcards). "
+            "Set e.g. ALLOWED_ORIGINS=https://your-frontend.com in backend/.env."
+        )
 
